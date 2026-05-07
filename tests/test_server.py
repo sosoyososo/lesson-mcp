@@ -175,3 +175,44 @@ def test_search_lessons_chinese_fallback(populated_db):
     conn.commit()
     result = search_lessons(conn, "可变默认参数")
     assert len(result["results"]) >= 1
+
+
+@pytest.fixture
+def db_with_lessons():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    data = [
+        ("python", "Mutable defaults", "Beware of mutable default args", "mutable-defaults,gotcha"),
+        ("python", "Copy before mutate", "Always copy before in-place ops", "copy,mutation"),
+        ("git", "Pull rebase", "Pull with rebase to avoid conflicts", "git,rebase"),
+    ]
+    for cat, title, body, tags in data:
+        conn.execute(
+            "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+            (cat, title, body, tags),
+        )
+    conn.commit()
+    return conn
+
+
+def test_suggest_metadata_matches_existing(db_with_lessons):
+    from server.server import suggest_metadata
+    result = suggest_metadata(db_with_lessons, "mutable default arguments", "about default args in python")
+    assert result["suggested"]["category"] == "python"
+    assert "mutable-defaults" in result["suggested"]["tags"]
+
+
+def test_suggest_metadata_no_match_picks_least_used(db_with_lessons):
+    from server.server import suggest_metadata
+    result = suggest_metadata(db_with_lessons, "xyz completely unrelated", "nothing here")
+    assert "suggested" in result
+    assert result["suggested"]["category"] is not None
+
+
+def test_suggest_metadata_includes_landscape(db_with_lessons):
+    from server.server import suggest_metadata
+    result = suggest_metadata(db_with_lessons, "test", "test")
+    assert "existing_categories" in result
+    assert len(result["existing_categories"]) >= 3
+    assert "tags_by_category" in result

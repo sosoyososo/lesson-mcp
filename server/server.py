@@ -207,6 +207,66 @@ def record_lesson(
     return {"id": lesson_id, "duplicate": False, "note": note}
 
 
+def suggest_metadata(
+    conn: sqlite3.Connection,
+    title: str,
+    body: str,
+) -> dict:
+    """Return landscape + suggested category/tag for a new lesson.
+
+    Algorithm:
+    1. FTS5 search title+body, top 3 matches
+    2. If matches -> pick most common category + tags among matches
+    3. If no match -> pick default category with fewest lessons
+    """
+
+    # Step 1: FTS5 on title + body for similarity (OR terms for broad matching)
+    terms = re.findall(r"\w+", f"{title} {body}")
+    if terms:
+        fts_query = " OR ".join(terms)
+        matches = conn.execute(
+            "SELECT l.category, l.tags, l.title FROM lessons l "
+            "JOIN lessons_fts ON l.id = lessons_fts.rowid "
+            "WHERE l.id != 1 AND lessons_fts MATCH ? "
+            "ORDER BY rank LIMIT 3",
+            (fts_query,),
+        ).fetchall()
+    else:
+        matches = []
+
+    existing_categories = list_categories(conn)
+    tags_by_category: dict[str, list[dict]] = {}
+    for cat_info in existing_categories:
+        tags_by_category[cat_info["name"]] = list_tags(conn, cat_info["name"])
+
+    if matches:
+        cat_counts: dict[str, int] = {}
+        tag_counts: dict[str, int] = {}
+        for m in matches:
+            cat_counts[m["category"]] = cat_counts.get(m["category"], 0) + 1
+            for t in m["tags"].split(","):
+                t = t.strip()
+                if t and t != "bootstrap":
+                    tag_counts[t] = tag_counts.get(t, 0) + 1
+
+        suggested_cat = max(cat_counts, key=cat_counts.get)
+        suggested_tags = sorted(tag_counts, key=tag_counts.get, reverse=True)[:3]
+    else:
+        cat_with_counts = {c["name"]: c["count"] for c in existing_categories}
+        available = [c for c in DEFAULT_CATEGORIES if c in cat_with_counts]
+        suggested_cat = min(available, key=lambda c: cat_with_counts[c]) if available else DEFAULT_CATEGORIES[0]
+        suggested_tags = []
+
+    return {
+        "existing_categories": existing_categories,
+        "tags_by_category": tags_by_category,
+        "suggested": {
+            "category": suggested_cat,
+            "tags": suggested_tags,
+        },
+    }
+
+
 def search_lessons(
     conn: sqlite3.Connection,
     query: str,

@@ -2,7 +2,7 @@
 
 import sqlite3
 import pytest
-from server.server import init_db
+from server.server import init_db, list_categories, list_tags
 
 
 def test_init_db_creates_tables(tmp_path):
@@ -44,3 +44,42 @@ def test_init_db_idempotent(tmp_path):
     init_db(conn)  # second call
     count = conn.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]
     assert count == 1  # no duplicate seed
+
+
+def test_list_categories_empty_db_returns_defaults():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    cats = list_categories(conn)
+    names = [c["name"] for c in cats]
+    assert "process" in names
+    for c in cats:
+        assert "count" in c
+        assert "recent_tags" in c
+
+
+def test_list_tags_returns_usage_count():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    conn.execute(
+        "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+        ("python", "Test 1", "Body 1", "mutable-defaults,groupby"),
+    )
+    conn.commit()
+    conn.execute(
+        "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+        ("python", "Test 2", "Body 2", "groupby"),
+    )
+    conn.commit()
+    tags = list_tags(conn, "python")
+    tag_map = {t["tag"]: t["count"] for t in tags}
+    assert tag_map["groupby"] == 2
+    assert tag_map["mutable-defaults"] == 1
+
+
+def test_list_tags_empty_for_unknown_category():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    assert list_tags(conn, "nonexistent") == []

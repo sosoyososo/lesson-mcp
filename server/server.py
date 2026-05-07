@@ -39,6 +39,60 @@ def _title_similarity(a: str, b: str) -> float:
     return len(words_a & words_b) / len(words_a | words_b)
 
 
+def list_categories(conn: sqlite3.Connection) -> list[dict]:
+    """Return all categories with lesson count and recent tags (up to 5)."""
+    rows = conn.execute("""
+        SELECT category, COUNT(*) as count
+        FROM lessons
+        GROUP BY category
+        ORDER BY count DESC
+    """).fetchall()
+
+    result = []
+    for row in rows:
+        recent = conn.execute("""
+            SELECT tags FROM lessons
+            WHERE category = ? AND tags != ''
+            ORDER BY created_at DESC
+            LIMIT 10
+        """, (row["category"],)).fetchall()
+
+        tag_set: set[str] = set()
+        for r in recent:
+            for t in r["tags"].split(","):
+                t = t.strip()
+                if t:
+                    tag_set.add(t)
+
+        result.append({
+            "name": row["category"],
+            "count": row["count"],
+            "recent_tags": sorted(list(tag_set))[:5],
+        })
+
+    return result
+
+
+def list_tags(conn: sqlite3.Connection, category: str) -> list[dict]:
+    """Return tags with usage count for a category."""
+    rows = conn.execute("""
+        SELECT tags FROM lessons
+        WHERE category = ?
+    """, (category,)).fetchall()
+
+    tag_count: dict[str, int] = {}
+    for row in rows:
+        for t in row["tags"].split(","):
+            t = t.strip()
+            if t:
+                tag_count[t] = tag_count.get(t, 0) + 1
+
+    return sorted(
+        [{"tag": k, "count": v} for k, v in tag_count.items()],
+        key=lambda x: -x["count"],
+    )
+
+
 def get_db() -> sqlite3.Connection:
     """Get a connection to the lessons database, initializing if needed."""
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)

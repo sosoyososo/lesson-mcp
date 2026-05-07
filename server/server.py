@@ -27,7 +27,7 @@ DEFAULT_CATEGORIES = [
 
 def _has_chinese(text: str) -> bool:
     """Check if text contains Chinese characters."""
-    return any("一" <= c <= "鿏" for c in text)
+    return any("一" <= c <= "鿿" for c in text)
 
 
 def _title_similarity(a: str, b: str) -> float:

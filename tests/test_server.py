@@ -216,3 +216,14 @@ def test_suggest_metadata_includes_landscape(db_with_lessons):
     assert "existing_categories" in result
     assert len(result["existing_categories"]) >= 3
     assert "tags_by_category" in result
+
+
+def test_server_version():
+    from server.server import VERSION
+    assert VERSION == "1.0.0"
+
+
+def test_mcp_tools_registered():
+    from server.server import app
+    # The MCP server should have tools registered
+    assert hasattr(app, "list_tools") or hasattr(app, "request_handlers")

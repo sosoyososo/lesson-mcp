@@ -361,3 +361,177 @@ def search_lessons(
         suggestion = "No results. " + "; ".join(suggestion_parts) if suggestion_parts else None
 
     return {"results": results[:limit], "suggestion": suggestion}
+
+
+# ---------------------------------------------------------------------------
+# MCP Server — stdio transport
+# Imports are here (not at the top of the file) to avoid circular-import
+# issues when the module is imported by tests.
+# ---------------------------------------------------------------------------
+import mcp.server.stdio
+import mcp.types as types
+from mcp.server import Server
+from mcp.server.models import InitializationOptions
+
+app = Server("lessons-mcp")
+
+
+@app.list_tools()
+async def handle_list_tools() -> list[types.Tool]:
+    return [
+        types.Tool(
+            name="suggest_metadata",
+            description=(
+                "Preview available categories and tags before writing a new lesson. "
+                "Returns existing categories with counts, tags per category, and a "
+                "suggested category/tag pair based on similar past lessons. "
+                "Call this FIRST, then record_lesson in the same response."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Lesson title"},
+                    "body": {"type": "string", "description": "Lesson body text"},
+                },
+                "required": ["title", "body"],
+            },
+        ),
+        types.Tool(
+            name="record_lesson",
+            description=(
+                "Record a new lesson learned. Checks for duplicates by comparing "
+                "title similarity. Returns feedback on whether tags are new or established. "
+                "Call suggest_metadata first to preview existing categories/tags."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "description": "Domain/discipline"},
+                    "title": {"type": "string", "description": "Short lesson title"},
+                    "body": {"type": "string", "description": "Detailed lesson body"},
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Kebab-case identifiers, each a single concept. "
+                            "Reuse existing tags from suggest_metadata when possible."
+                        ),
+                    },
+                },
+                "required": ["category", "title", "body", "tags"],
+            },
+        ),
+        types.Tool(
+            name="search_lessons",
+            description=(
+                "Search past lessons. Recommended before starting tasks, fixing bugs, "
+                "or making design decisions to avoid repeating past mistakes. "
+                "Supports full-text search, category filter, and tag filter. "
+                "When no results are found, suggests available categories/tags."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search keywords"},
+                    "category": {"type": "string", "description": "Filter by category"},
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Filter by tags",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max results (default 20)",
+                        "default": 20,
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
+        types.Tool(
+            name="list_categories",
+            description=(
+                "List all categories with lesson count and recent tags. "
+                "Use as a starting point when you don't know what categories exist."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {},
+            },
+        ),
+        types.Tool(
+            name="list_tags",
+            description="List tags with usage count within a category.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "description": "Category to list tags for",
+                    },
+                },
+                "required": ["category"],
+            },
+        ),
+    ]
+
+
+@app.call_tool()
+async def handle_call_tool(
+    name: str, arguments: dict
+) -> list[types.TextContent]:
+    conn = get_db()
+    try:
+        if name == "suggest_metadata":
+            result = suggest_metadata(conn, arguments["title"], arguments["body"])
+        elif name == "record_lesson":
+            result = record_lesson(
+                conn,
+                arguments["category"],
+                arguments["title"],
+                arguments["body"],
+                arguments["tags"],
+            )
+        elif name == "search_lessons":
+            result = search_lessons(
+                conn,
+                arguments["query"],
+                category=arguments.get("category"),
+                tags=arguments.get("tags"),
+                limit=arguments.get("limit", 20),
+            )
+        elif name == "list_categories":
+            result = list_categories(conn)
+        elif name == "list_tags":
+            result = list_tags(conn, arguments["category"])
+        else:
+            raise ValueError(f"Unknown tool: {name}")
+
+        return [types.TextContent(type="text", text=str(result))]
+    finally:
+        conn.close()
+
+
+async def main():
+    # Startup health check
+    conn = get_db()
+    count = conn.execute("SELECT COUNT(*) FROM lessons").fetchone()[0]
+    conn.close()
+    print(f"lessons-mcp v{VERSION} | {DB_PATH} | {count} lessons", file=sys.stderr)
+
+    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
+        await app.run(
+            read_stream,
+            write_stream,
+            InitializationOptions(
+                server_name="lessons-mcp",
+                server_version=VERSION,
+                capabilities=types.ServerCapabilities(
+                    tools=types.ToolsCapability(listChanged=False),
+                ),
+            ),
+        )
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(main())

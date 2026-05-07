@@ -46,3 +46,35 @@ Browse tags within a category with usage count.
 
 SQLite at `~/.claude/lessons.db` (or `$LESSONS_DB_PATH`).
 One table + FTS5 index, created automatically on first run.
+
+## Integration with Claude Code
+
+### 1. Add to MCP config
+
+Add to `~/.claude/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "lessons": {
+      "command": "/Users/karsa/proj/lessons-mcp/.venv/bin/python3",
+      "args": ["/Users/karsa/proj/lessons-mcp/server/server.py"]
+    }
+  }
+}
+```
+
+### 2. Add pointer to MEMORY.md
+
+Add to `~/.claude/memory/MEMORY.md`:
+
+```
+## Lessons System
+Lessons MCP available. Tools: search_lessons, suggest_metadata, record_lesson,
+list_categories, list_tags
+```
+
+### 3. Restart Claude Code
+
+The server starts automatically when Claude Code launches.
+You should see in logs: `lessons-mcp v1.0.0 | ~/.claude/lessons.db | 1 lessons`

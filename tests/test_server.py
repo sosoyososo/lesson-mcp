@@ -2,7 +2,7 @@
 
 import sqlite3
 import pytest
-from server.server import init_db, list_categories, list_tags
+from server.server import init_db, list_categories, list_tags, record_lesson
 
 
 def test_init_db_creates_tables(tmp_path):
@@ -83,3 +83,40 @@ def test_list_tags_empty_for_unknown_category():
     conn.row_factory = sqlite3.Row
     init_db(conn)
     assert list_tags(conn, "nonexistent") == []
+
+
+def test_record_lesson_basic():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    result = record_lesson(conn, "python", "Test lesson", "Body text", ["test"])
+    assert result["id"] == 2  # id=1 is seed
+    assert "note" in result
+
+
+def test_record_lesson_duplicate_detected():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    record_lesson(conn, "python", "Avoid mutable default args", "Body", ["mutable-defaults"])
+    result = record_lesson(conn, "python", "Avoid mutable default arguments", "Body", ["mutable-defaults"])
+    assert "duplicate" in result
+    assert "similar_lesson" in result
+    assert result["duplicate"] is True
+
+
+def test_record_lesson_no_duplicate_for_different_title():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    record_lesson(conn, "python", "Avoid mutable default args", "Body", ["mutable-defaults"])
+    result = record_lesson(conn, "python", "Use context managers for files", "Body", ["context-manager"])
+    assert result.get("duplicate") is False
+
+
+def test_record_lesson_new_tag_warning():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    result = record_lesson(conn, "python", "Test", "Body", ["brand-new-tag"])
+    assert "new" in result.get("note", "").lower()

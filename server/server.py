@@ -150,3 +150,58 @@ def init_db(conn: sqlite3.Connection) -> None:
             (SEED_LESSON["category"], SEED_LESSON["title"], SEED_LESSON["body"], SEED_LESSON["tags"]),
         )
         conn.commit()
+
+
+def record_lesson(
+    conn: sqlite3.Connection,
+    category: str,
+    title: str,
+    body: str,
+    tags: list[str],
+) -> dict:
+    """Insert a lesson with duplicate detection and consistency feedback."""
+
+    # Duplicate check: token-level FTS5 search + Jaccard similarity
+    tokens = re.findall(r"\w+", title.lower())
+    if tokens:
+        fts_query = " OR ".join(tokens)
+        dup_check = conn.execute(
+            "SELECT rowid, title FROM lessons_fts WHERE lessons_fts MATCH ? LIMIT 5",
+            (fts_query,),
+        ).fetchall()
+
+        for dup in dup_check:
+            if _title_similarity(title, dup["title"]) > 0.5 and dup["rowid"] != 1:
+                return {
+                    "duplicate": True,
+                    "similar_lesson": {"id": dup["rowid"], "title": dup["title"]},
+                    "note": (
+                        f"Similar lesson exists (id={dup['rowid']}: \"{dup['title']}\"). "
+                        "If this is a new lesson, use a more specific title."
+                    ),
+                }
+
+    tags_str = ",".join(tags)
+    conn.execute(
+        "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+        (category, title, body, tags_str),
+    )
+    conn.commit()
+    lesson_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    # Build note about tag consistency
+    note_parts = []
+    for tag in tags:
+        existing = conn.execute(
+            "SELECT COUNT(*) as cnt FROM lessons_fts WHERE lessons_fts MATCH ?",
+            (f'"{tag}"',),
+        ).fetchone()["cnt"]
+        if existing <= 1:
+            note_parts.append(f"New tag '{tag}' created")
+
+    if note_parts:
+        note = "; ".join(note_parts) + ". Consider reusing existing tags for better cross-search."
+    else:
+        note = "Lesson recorded. All tags are established."
+
+    return {"id": lesson_id, "duplicate": False, "note": note}

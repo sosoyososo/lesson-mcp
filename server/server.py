@@ -205,3 +205,99 @@ def record_lesson(
         note = "Lesson recorded. All tags are established."
 
     return {"id": lesson_id, "duplicate": False, "note": note}
+
+
+def search_lessons(
+    conn: sqlite3.Connection,
+    query: str,
+    category: str | None = None,
+    tags: list[str] | None = None,
+    limit: int = 20,
+) -> dict:
+    """Search lessons with FTS5 primary + Chinese LIKE fallback."""
+    results: list[dict] = []
+    seen_ids: set[int] = set()
+
+    # Phase 1: FTS5 on title + body + tags + category
+    fts_parts = []
+    fts_params = []
+
+    if query:
+        safe = re.sub(r'[^\w\s]', '', query).strip()
+        if safe:
+            fts_parts.append("lessons_fts MATCH ?")
+            terms = " OR ".join(f'"{t}"*' for t in safe.split())
+            fts_params.append(terms)
+
+    if category:
+        fts_parts.append("l.category = ?")
+        fts_params.append(category)
+
+    if tags:
+        for tag in tags:
+            fts_parts.append("lessons_fts.tags MATCH ?")
+            fts_params.append(f'"{tag}"')
+
+    if fts_parts:
+        sql = (
+            "SELECT l.id, l.category, l.title, l.body, l.tags "
+            "FROM lessons l JOIN lessons_fts ON l.id = lessons_fts.rowid "
+            f"WHERE {' AND '.join(fts_parts)} "
+            "ORDER BY l.created_at DESC LIMIT ?"
+        )
+        fts_params.append(limit)
+        for row in conn.execute(sql, fts_params).fetchall():
+            results.append({
+                "id": row["id"],
+                "category": row["category"],
+                "title": row["title"],
+                "body": row["body"],
+                "tags": row["tags"].split(",") if row["tags"] else [],
+            })
+            seen_ids.add(row["id"])
+
+    # Phase 2: Chinese LIKE fallback on body
+    if query and _has_chinese(query):
+        like_parts = ["body LIKE ?"]
+        like_params = [f"%{query}%"]
+
+        if category:
+            like_parts.append("category = ?")
+            like_params.append(category)
+
+        for row in conn.execute(
+            f"SELECT id, category, title, body, tags FROM lessons "
+            f"WHERE {' AND '.join(like_parts)} ORDER BY created_at DESC LIMIT ?",
+            like_params + [limit],
+        ).fetchall():
+            if row["id"] not in seen_ids:
+                results.append({
+                    "id": row["id"],
+                    "category": row["category"],
+                    "title": row["title"],
+                    "body": row["body"],
+                    "tags": row["tags"].split(",") if row["tags"] else [],
+                })
+                seen_ids.add(row["id"])
+
+    # Build suggestion if no results
+    suggestion = None
+    if not results:
+        suggestion_parts = []
+        if category:
+            avail_tags = list_tags(conn, category)
+            if avail_tags:
+                tag_list = ", ".join(f"{t['tag']}({t['count']})" for t in avail_tags[:5])
+                suggestion_parts.append(
+                    f"Available tags in {category}: {tag_list}"
+                )
+        if not suggestion_parts:
+            cats = list_categories(conn)
+            if cats:
+                cat_list = ", ".join(
+                    f"{c['name']}({c['count']})" for c in cats[:5]
+                )
+                suggestion_parts.append(f"Available categories: {cat_list}")
+        suggestion = "No results. " + "; ".join(suggestion_parts) if suggestion_parts else None
+
+    return {"results": results[:limit], "suggestion": suggestion}

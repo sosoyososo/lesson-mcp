@@ -2,7 +2,7 @@
 
 import sqlite3
 import pytest
-from server.server import init_db, list_categories, list_tags, record_lesson
+from server.server import init_db, list_categories, list_tags, record_lesson, search_lessons
 
 
 def test_init_db_creates_tables(tmp_path):
@@ -120,3 +120,58 @@ def test_record_lesson_new_tag_warning():
     init_db(conn)
     result = record_lesson(conn, "python", "Test", "Body", ["brand-new-tag"])
     assert "new" in result.get("note", "").lower()
+
+
+@pytest.fixture
+def populated_db():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    lessons = [
+        ("python", "Avoid mutable default args", "Using [] or {} as defaults causes shared state", "mutable-defaults,gotcha"),
+        ("python", "Use .copy() before mutating", "Always copy before in-place operations", "copy,mutation"),
+        ("git", "Always pull before pushing", "Pull rebase to avoid merge conflicts", "git,pull,rebase"),
+    ]
+    for cat, title, body, tags in lessons:
+        conn.execute(
+            "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+            (cat, title, body, tags),
+        )
+    conn.commit()
+    return conn
+
+
+def test_search_lessons_by_keyword(populated_db):
+    result = search_lessons(populated_db, "mutable")
+    assert len(result["results"]) >= 1
+    assert "mutable default" in result["results"][0]["title"].lower()
+
+
+def test_search_lessons_by_category(populated_db):
+    result = search_lessons(populated_db, "", category="git")
+    assert len(result["results"]) == 1
+    assert result["results"][0]["category"] == "git"
+
+
+def test_search_lessons_by_tag(populated_db):
+    result = search_lessons(populated_db, "", tags=["pull"])
+    assert len(result["results"]) >= 1
+
+
+def test_search_lessons_no_results_shows_suggestion(populated_db):
+    result = search_lessons(populated_db, "zzz_nonexistent_zzz")
+    assert len(result["results"]) == 0
+    assert "suggestion" in result
+    assert result["suggestion"] is not None
+
+
+def test_search_lessons_chinese_fallback(populated_db):
+    """Chinese query should trigger LIKE fallback on body."""
+    conn = populated_db
+    conn.execute(
+        "INSERT INTO lessons (category, title, body, tags) VALUES (?, ?, ?, ?)",
+        ("python", "Chinese test", "避免使用可变默认参数", "chinese"),
+    )
+    conn.commit()
+    result = search_lessons(conn, "可变默认参数")
+    assert len(result["results"]) >= 1
